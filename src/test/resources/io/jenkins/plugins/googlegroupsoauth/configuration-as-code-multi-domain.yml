@@ -1,0 +1,9 @@
+jenkins:
+  securityRealm:
+    googleGroupsOAuth:
+      clientId: "test-client-id.apps.googleusercontent.com"
+      clientSecret: "s3cret-value"
+      hostedDomain: "example.com, subsidiary.com"
+      groupIncludePattern: "^jenkins-.*@(example\\.com|subsidiary\\.com)$"
+      onGroupLookupFailure: "DEGRADE"
+      groupAuthorityMaxAgeDays: 7

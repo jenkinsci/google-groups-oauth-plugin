@@ -477,7 +477,7 @@ public class GoogleGroupsSecurityRealm extends AbstractPasswordBasedSecurityReal
         if (clientId == null) {
             return "the Client ID is not configured";
         }
-        if (hostedDomain == null) {
+        if (GoogleOAuthService.parseHostedDomains(hostedDomain).isEmpty()) {
             return "the hosted domain is not configured";
         }
         if (JenkinsLocationConfiguration.get().getUrl() == null) {
@@ -658,14 +658,35 @@ public class GoogleGroupsSecurityRealm extends AbstractPasswordBasedSecurityReal
         @RequirePOST
         public FormValidation doCheckHostedDomain(@QueryParameter String value) {
             Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-            String domain = Util.fixEmptyAndTrim(value);
-            if (domain == null) {
+            String raw = Util.fixEmptyAndTrim(value);
+            if (raw == null) {
                 return FormValidation.error(Messages.GoogleGroupsSecurityRealm_HostedDomainRequired());
             }
-            if (domain.contains("@") || domain.contains("/") || !domain.contains(".")) {
-                return FormValidation.error(Messages.GoogleGroupsSecurityRealm_HostedDomainInvalid());
+            for (String part : raw.split(",", -1)) {
+                if (!isValidDomain(part.trim())) {
+                    return FormValidation.error(Messages.GoogleGroupsSecurityRealm_HostedDomainInvalid());
+                }
             }
             return FormValidation.ok();
+        }
+
+        private static boolean isValidDomain(@NonNull String domain) {
+            if (domain.isEmpty()
+                    || domain.contains("@")
+                    || domain.contains("/")
+                    || domain.contains("*")
+                    || !domain.contains(".")
+                    || domain.startsWith(".")
+                    || domain.endsWith(".")
+                    || domain.contains("..")) {
+                return false;
+            }
+            for (int i = 0; i < domain.length(); i++) {
+                if (Character.isWhitespace(domain.charAt(i))) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         @RequirePOST
