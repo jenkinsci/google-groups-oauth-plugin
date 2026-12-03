@@ -1,6 +1,7 @@
 package io.jenkins.plugins.googlegroupsoauth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -18,6 +19,7 @@ import com.google.api.client.testing.http.MockLowLevelHttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Base64;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -179,6 +181,61 @@ public class GoogleOAuthServiceTest {
         return b64.encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8))
                 + "." + b64.encodeToString(GsonFactory.getDefaultInstance().toByteArray(payload))
                 + "." + b64.encodeToString("sig".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void multipleHostedDomainsSendWildcardHdAndAllowConfiguredDomains() throws Exception {
+        when(verifier.verify(any(GoogleIdToken.class))).thenReturn(true);
+        GoogleOAuthService multi = new GoogleOAuthService(
+                CLIENT_ID, null, "example.com, Subsidiary.COM", new MockHttpTransport(), verifier);
+
+        String url = multi.buildAuthorizationUrl("https://jenkins.example.com/securityRealm/finishLogin",
+                "the-state", "the-challenge");
+        assertTrue(url.contains("hd=*"));
+
+        GoogleIdToken.Payload primary = validPayload();
+        primary.setHostedDomain("example.com");
+        assertEquals("Alice@Example.com", multi.verifyAndGetPayload(idToken(primary)).getEmail());
+
+        GoogleIdToken.Payload secondary = validPayload();
+        secondary.setEmail("bob@subsidiary.com");
+        secondary.setHostedDomain("subsidiary.com");
+        assertEquals("bob@subsidiary.com", multi.verifyAndGetPayload(idToken(secondary)).getEmail());
+
+        GoogleIdToken.Payload outsider = validPayload();
+        outsider.setHostedDomain("evil.com");
+        GeneralSecurityException e = assertThrows(GeneralSecurityException.class,
+                () -> multi.verifyAndGetPayload(idToken(outsider)));
+        assertTrue(e.getMessage().contains("hd claim"));
+
+        GoogleIdToken.Payload consumer = validPayload();
+        consumer.setHostedDomain(null);
+        assertThrows(GeneralSecurityException.class, () -> multi.verifyAndGetPayload(idToken(consumer)));
+    }
+
+    @Test
+    public void duplicateHostedDomainKeepsExactHdHint() {
+        GoogleOAuthService svc = new GoogleOAuthService(
+                CLIENT_ID, null, "example.com, Example.COM, ", new MockHttpTransport(), verifier);
+        String url = svc.buildAuthorizationUrl("https://jenkins.example.com/securityRealm/finishLogin",
+                "the-state", "the-challenge");
+        assertTrue(url.contains("hd=example.com"));
+    }
+
+    @Test
+    public void parseHostedDomainsNormalizesAndHandlesEmptyInputs() throws Exception {
+        assertEquals(Set.of(), GoogleOAuthService.parseHostedDomains(null));
+        assertEquals(Set.of(), GoogleOAuthService.parseHostedDomains(" , "));
+        assertEquals(Set.of("example.com", "subsidiary.com"),
+                GoogleOAuthService.parseHostedDomains(" Example.COM , subsidiary.com , example.com "));
+
+        GoogleOAuthService empty = new GoogleOAuthService(
+                CLIENT_ID, null, " , ", new MockHttpTransport(), verifier);
+        String url = empty.buildAuthorizationUrl("https://jenkins.example.com/securityRealm/finishLogin",
+                "the-state", "the-challenge");
+        assertFalse(url.contains("hd="));
+        when(verifier.verify(any(GoogleIdToken.class))).thenReturn(true);
+        assertThrows(GeneralSecurityException.class, () -> empty.verifyAndGetPayload(idToken(validPayload())));
     }
 
     @Test

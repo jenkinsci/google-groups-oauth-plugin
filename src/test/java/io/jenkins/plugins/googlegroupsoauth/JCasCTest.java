@@ -40,4 +40,17 @@ public class JCasCTest {
         assertTrue(exported.contains("groupAuthorityMaxAgeDays: 3"));
         assertFalse(exported.contains("s3cret-value"), "client secret must not be exported in plaintext");
     }
+
+    @Test
+    @ConfiguredWithCode("configuration-as-code-multi-domain.yml")
+    public void multiDomainConfigLoadsAndRoundTrips(JenkinsConfiguredWithCodeRule j) throws Exception {
+        GoogleGroupsSecurityRealm realm =
+                (GoogleGroupsSecurityRealm) j.jenkins.getSecurityRealm();
+        assertEquals("example.com, subsidiary.com", realm.getHostedDomain());
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ConfigurationAsCode.get().export(out);
+        String exported = out.toString(StandardCharsets.UTF_8);
+        assertTrue(exported.contains("hostedDomain: \"example.com, subsidiary.com\""));
+    }
 }

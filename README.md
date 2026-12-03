@@ -75,13 +75,13 @@ sequenceDiagram
     U->>J: GET /login
     J-->>U: Login page: username/password form + "Sign in with Google"
     U->>J: Click "Sign in with Google"<br/>(/securityRealm/commenceLogin)
-    J-->>U: Redirect to Google (state, PKCE S256, hd=your-domain.com)
+    J-->>U: Redirect to Google (state, PKCE S256, hd=your-domain.com or hd=*)
     U->>G: Authenticate / pick account
     G-->>U: Redirect back with authorization code
     U->>J: GET /securityRealm/finishLogin?code=...&state=...
     J->>G: Exchange code (+ PKCE verifier) for tokens
     G-->>J: ID token + access token
-    Note over J: Verify ID token: signature, issuer,<br/>audience, expiry, email_verified,<br/>hd == hostedDomain
+    Note over J: Verify ID token: signature, issuer,<br/>audience, expiry, email_verified,<br/>hd in hostedDomain
     J->>CI: searchDirectGroups(member_key_id == user email)<br/>with the user's own access token
     CI-->>J: Direct group memberships (paginated)
     Note over J: authorities = [authenticated,<br/>jenkins-qa@your-domain.com, ...]<br/>(filtered by groupIncludePattern)
@@ -248,7 +248,7 @@ to their API tokens within `groupAuthorityMaxAgeDays` (see [Offboarding](#offboa
 |---|---|---|---|
 | `clientId` | Yes | *(none)* | OAuth client ID from Step 1 |
 | `clientSecret` | Yes | *(none)* | OAuth client secret (stored encrypted as `hudson.util.Secret`) |
-| `hostedDomain` | Yes | *(none)* | Workspace domain, e.g. `your-domain.com`. Logins are **rejected** unless the verified ID token's `hd` claim equals this (defense in depth on top of the Internal consent screen) |
+| `hostedDomain` | Yes | *(none)* | Workspace domain (e.g. `your-domain.com`), or a comma-separated list (e.g. `your-domain.com, subsidiary.com`) for organizations with secondary domains. Logins are **rejected** unless the verified ID token's `hd` claim matches one of these domains (defense in depth on top of the Internal consent screen). When multiple domains are configured, the authorization request sends `hd=*` so Google's account chooser allows any organization domain |
 | `groupIncludePattern` | No | *(all groups)* | Java regex; only matching group emails become authorities. Keeps authority lists small, e.g. `^jenkins-.*@your-domain\.com$` |
 | `groupAuthorityMaxAgeDays` | No | `7` | Days that the group authorities recorded at a user's last Google login stay valid for **API-token** requests. Jenkins never re-checks Google between logins, so this bounds how long a removed member keeps group permissions through their tokens. After expiry, token requests carry only `authenticated` until the user signs in with Google again. `0` = never expire (not recommended). Local users are not affected |
 | `onGroupLookupFailure` | No | `DEGRADE` | What to do when the group lookup fails at login: `DEGRADE` = log in with only the `authenticated` authority and log a loud WARNING; `FAIL` = refuse the login. Failures are never cached as "no groups" |

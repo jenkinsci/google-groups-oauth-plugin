@@ -5,10 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.api.client.googleapis.auth.oauth2.GoogleIdToken;
+import com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier;
 import com.google.api.client.googleapis.auth.oauth2.GoogleTokenResponse;
 import com.google.api.client.http.GenericUrl;
+import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.testing.http.MockHttpTransport;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.ExtensionList;
@@ -28,6 +33,7 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -484,6 +490,9 @@ public class GoogleLoginFlowTest {
         j.jenkins.setSecurityRealm(new GoogleGroupsSecurityRealm("client-id", null, " "));
         assertMisconfigured("hosted domain");
 
+        j.jenkins.setSecurityRealm(new GoogleGroupsSecurityRealm("client-id", null, " , "));
+        assertMisconfigured("hosted domain");
+
         // No configured Jenkins URL: the Host header must not be used to build the redirect URI.
         j.jenkins.setSecurityRealm(new TestRealm());
         JenkinsLocationConfiguration.get().setUrl(null);
@@ -516,7 +525,16 @@ public class GoogleLoginFlowTest {
         assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("user@example.com").kind);
         assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("example.com/path").kind);
         assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("nodot").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("*.example.com").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain(".example.com").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("example.com.").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("example..com").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("example.com,").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain(",example.com").kind);
+        assertEquals(FormValidation.Kind.ERROR, d.doCheckHostedDomain("example.com subsidiary.com").kind);
         assertEquals(FormValidation.Kind.OK, d.doCheckHostedDomain("example.com").kind);
+        assertEquals(FormValidation.Kind.OK, d.doCheckHostedDomain("example.com, subsidiary.com").kind);
+        assertEquals(FormValidation.Kind.OK, d.doCheckHostedDomain("example.com,subsidiary.com").kind);
 
         assertEquals(FormValidation.Kind.OK, d.doCheckGroupIncludePattern("").kind);
         assertEquals(FormValidation.Kind.OK, d.doCheckGroupIncludePattern("^jenkins-.*$").kind);
@@ -527,5 +545,55 @@ public class GoogleLoginFlowTest {
         assertEquals(FormValidation.Kind.ERROR, d.doCheckGroupAuthorityMaxAgeDays("-1").kind);
         assertEquals(FormValidation.Kind.ERROR, d.doCheckGroupAuthorityMaxAgeDays("seven").kind);
         assertEquals(FormValidation.Kind.ERROR, d.doCheckGroupAuthorityMaxAgeDays("").kind);
+    }
+
+    @Test
+    public void multiDomainFlowSendsWildcardHdAndAcceptsSecondaryDomain() throws Exception {
+        GoogleIdTokenVerifier verifier = mock(GoogleIdTokenVerifier.class);
+        when(verifier.verify(any(GoogleIdToken.class))).thenReturn(true);
+
+        GoogleGroupsSecurityRealm realm = new GoogleGroupsSecurityRealm(
+                "client-id", null, "example.com, subsidiary.com") {
+            @Override
+            GoogleOAuthService createOAuthService() {
+                return new GoogleOAuthService(
+                        getClientId(), getClientSecret(), getHostedDomain(), new MockHttpTransport(), verifier) {
+                    @Override
+                    GoogleTokenResponse exchangeCode(String code, String redirectUri, String codeVerifier)
+                            throws IOException {
+                        GoogleIdToken.Payload payload = new GoogleIdToken.Payload();
+                        payload.setSubject("sub-bob");
+                        payload.setEmail("bob@subsidiary.com");
+                        payload.setEmailVerified(true);
+                        payload.setHostedDomain("subsidiary.com");
+                        payload.set("name", "Bob Subsidiary");
+                        Base64.Encoder b64 = Base64.getUrlEncoder().withoutPadding();
+                        String jwt = b64.encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8))
+                                + "." + b64.encodeToString(GsonFactory.getDefaultInstance().toByteArray(payload))
+                                + "." + b64.encodeToString("sig".getBytes(StandardCharsets.UTF_8));
+                        GoogleTokenResponse response = new GoogleTokenResponse();
+                        response.setAccessToken("access-token");
+                        response.setIdToken(jwt);
+                        return response;
+                    }
+                };
+            }
+        };
+        realm.setGroupResolver((email, token) -> List.of("jenkins-dev@example.com"));
+        j.jenkins.setSecurityRealm(realm);
+
+        JenkinsRule.WebClient wc = rawClient();
+        Page commence = get(wc, "securityRealm/commenceLogin");
+        assertEquals(302, commence.getWebResponse().getStatusCode());
+        String location = commence.getWebResponse().getResponseHeaderValue("Location");
+        assertTrue(location.contains("hd=*"));
+        String state = queryParam(location, "state");
+        assertNotNull(state);
+
+        Page finish = finishLogin(wc, state);
+        assertEquals(302, finish.getWebResponse().getStatusCode());
+        String whoami = whoAmI(wc);
+        assertTrue(whoami.contains("\"bob@subsidiary.com\""));
+        assertTrue(whoami.contains("jenkins-dev@example.com"));
     }
 }

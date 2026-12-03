@@ -14,7 +14,10 @@ import hudson.util.Secret;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Google OAuth 2.0 code flow: authorization URL construction, code exchange, and ID token
@@ -30,7 +33,7 @@ class GoogleOAuthService {
 
     private final String clientId;
     private final Secret clientSecret;
-    private final String hostedDomain;
+    private final Set<String> allowedDomains;
     private final HttpTransport transport;
     private final JsonFactory jsonFactory = GsonFactory.getDefaultInstance();
     private final GoogleIdTokenVerifier verifier;
@@ -38,7 +41,7 @@ class GoogleOAuthService {
     GoogleOAuthService(
             @NonNull String clientId,
             @CheckForNull Secret clientSecret,
-            @NonNull String hostedDomain,
+            @CheckForNull String hostedDomain,
             @NonNull HttpTransport transport) {
         this(clientId, clientSecret, hostedDomain, transport,
                 new GoogleIdTokenVerifier.Builder(transport, GsonFactory.getDefaultInstance())
@@ -50,20 +53,41 @@ class GoogleOAuthService {
     GoogleOAuthService(
             @NonNull String clientId,
             @CheckForNull Secret clientSecret,
-            @NonNull String hostedDomain,
+            @CheckForNull String hostedDomain,
             @NonNull HttpTransport transport,
             @NonNull GoogleIdTokenVerifier verifier) {
         this.clientId = clientId;
         this.clientSecret = clientSecret;
-        this.hostedDomain = hostedDomain;
+        this.allowedDomains = parseHostedDomains(hostedDomain);
         this.transport = transport;
         this.verifier = verifier;
     }
 
     /**
+     * Parses a comma-separated {@code hostedDomain} setting into an ordered, deduplicated set
+     * of lowercase domain names. Blank segments are ignored.
+     */
+    @NonNull
+    static Set<String> parseHostedDomains(@CheckForNull String hostedDomain) {
+        if (hostedDomain == null) {
+            return Set.of();
+        }
+        Set<String> domains = new LinkedHashSet<>();
+        for (String part : hostedDomain.split(",", -1)) {
+            String trimmed = part.trim().toLowerCase(Locale.ROOT);
+            if (!trimmed.isEmpty()) {
+                domains.add(trimmed);
+            }
+        }
+        return Collections.unmodifiableSet(domains);
+    }
+
+    /**
      * Builds the Google authorization endpoint URL with PKCE (S256) and the {@code hd} hint.
-     * The {@code hd} parameter is only a UI hint; the authoritative check is
-     * {@link #verifyAndGetPayload} on the returned ID token.
+     * Sends the single domain when one is configured, or {@code hd=*} when multiple domains
+     * are allowed so Google's account chooser accepts any organization domain. The {@code hd}
+     * parameter is only a UI hint; the authoritative check is {@link #verifyAndGetPayload} on
+     * the returned ID token.
      */
     @NonNull
     String buildAuthorizationUrl(@NonNull String redirectUri, @NonNull String state, @NonNull String codeChallenge) {
@@ -71,7 +95,11 @@ class GoogleOAuthService {
         url.setState(state);
         url.set("code_challenge", codeChallenge);
         url.set("code_challenge_method", "S256");
-        url.set("hd", hostedDomain);
+        if (allowedDomains.size() == 1) {
+            url.set("hd", allowedDomains.iterator().next());
+        } else if (!allowedDomains.isEmpty()) {
+            url.set("hd", "*");
+        }
         return url.build();
     }
 
@@ -98,8 +126,8 @@ class GoogleOAuthService {
 
     /**
      * Verifies signature, issuer, audience and expiry via {@link GoogleIdTokenVerifier}, then
-     * enforces {@code email_verified} and that the {@code hd} claim equals the configured
-     * hosted domain (defense in depth on top of the Internal consent screen).
+     * enforces {@code email_verified} and that the {@code hd} claim matches one of the
+     * configured hosted domains (defense in depth on top of the Internal consent screen).
      */
     @NonNull
     GoogleIdToken.Payload verifyAndGetPayload(@NonNull GoogleIdToken idToken)
@@ -119,9 +147,10 @@ class GoogleOAuthService {
             throw new GeneralSecurityException("Email " + payload.getEmail() + " is not verified by Google");
         }
         String hd = payload.getHostedDomain();
-        if (hd == null || !hostedDomain.equalsIgnoreCase(hd)) {
+        if (hd == null || !allowedDomains.contains(hd.toLowerCase(Locale.ROOT))) {
             throw new GeneralSecurityException(
-                    "ID token hd claim '" + hd + "' does not match required hosted domain '" + hostedDomain + "'");
+                    "ID token hd claim '" + hd + "' does not match allowed hosted domain(s) '"
+                            + String.join(", ", allowedDomains) + "'");
         }
         return payload;
     }
